@@ -1607,10 +1607,18 @@ function cardTitle(l) {
   if (l.path || l.image) return baseName(l.path || l.image);
   try {
     const u = new URL(l.url), last = baseName(u.pathname);
+    if (isFileUrl(l.url)) return decodeURIComponent(last);
     return u.host.replace(/^www\./, '') + (u.pathname.length > 1 ? '/' + last : '');
   } catch { return l.url || ''; }
 }
+const isFileUrl = u => /^file:/i.test(u || '');
+// a local file is opened by the server (open-here): Chrome will not let a web page open file:// links
+function openCard(w) {
+  if (isFileUrl(w.link.url)) fetch('/api/open', { method: 'POST', body: JSON.stringify({ id: w.link.id }) }).catch(() => {});
+  else window.open(w.link.url, '_blank', 'noopener');
+}
 function cardHost(url) {
+  if (isFileUrl(url)) return 'File';
   try { return new URL(url).host.replace(/^www\./, ''); } catch { return 'Link'; }
 }
 const isCard = w => w.link && !w.link.image && !w.link.path && !w.link.note && !w.link.diff;   // link or tool card
@@ -1979,8 +1987,8 @@ function card(pic, w) {
   const img = document.createElement('img');
   img.alt = '';
   img.onerror = () => img.remove();
-  img.src = u.origin + '/favicon.ico';
-  pic.querySelector('.url').textContent = u.host + u.pathname;
+  if (isFileUrl(w.link.url)) img.remove(); else img.src = u.origin + '/favicon.ico';
+  pic.querySelector('.url').textContent = isFileUrl(w.link.url) ? decodeURIComponent(u.pathname) : u.host + u.pathname;
   const gh = ghOf(w);
   if (gh) {
     const b = document.createElement('span');
@@ -2972,7 +2980,7 @@ function renameCard(w) {
     const t = span.textContent.trim().slice(0, 200);
     if (!cancel && t !== was) {
       if (t) { w.link.title = t; w.link.named = true; }
-      else { delete w.link.named; w.link.title = cardHost(w.link.url); }
+      else { delete w.link.named; w.link.title = isFileUrl(w.link.url) ? cardTitle({ url: w.link.url }) : cardHost(w.link.url); }
       sendCard(w.link, { title: t });
     }
     render();
@@ -3530,7 +3538,7 @@ async function activate(id) {
     const dw = w && (w.link.path || w.link.diff) && tileEls.get(id) && tileEls.get(id).querySelector('.docwrap');
     if (dw) dw.focus({ preventScroll: true });        // into the document: INSERT
     else if (w && w.link.tool) runTool(w.link, w);
-    else if (w && w.link.url) window.open(w.link.url, '_blank', 'noopener');
+    else if (w && w.link.url) openCard(w);
     else if (w && w.link.image) window.open(imgSrc(w.link), '_blank', 'noopener');
     return;
   }
