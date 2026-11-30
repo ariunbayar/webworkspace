@@ -570,3 +570,9 @@ Each entry:
 - **A:** The scrollbar now shows in NORMAL so you can see where PageUp/PageDown has taken you. The mouse wheel and dragging the bar still do nothing (the card is a tile; pointer-events stay off). Added 2026-11-23.
 - **Why:** Keyboard scrolling without a visible position left you lost in a long note.
 - **Status:** built
+
+### Link cards can open a local HTML file
+- **Q:** Why can't a link card open a local HTML file?
+- **A:** Link cards accept file:// links; clicking one asks the bench server to run open-here on it (POST /api/open with the card's id), because Chrome blocks web pages from opening local files. Web links still open in the page. Added 2026-11-30.
+- **Why:** A Claude agent could open a local report but the bench couldn't.
+- **Status:** built

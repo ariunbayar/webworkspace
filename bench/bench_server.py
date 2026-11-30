@@ -921,6 +921,51 @@ def same_key(card):
     return None
 
 
+def local_file_url(url):
+    """A file:// address, or an absolute or ~ path, as a file:///abs/path
+    address with the path made whole. None if it is neither."""
+    if not isinstance(url, str) or not url.strip():
+        return None
+    url = url.strip()
+    if re.match(r"file:", url, re.I):
+        u = urllib.parse.urlparse(url)
+        if u.netloc not in ("", "localhost"):
+            return None
+        path = urllib.parse.unquote(u.path)
+    elif url.startswith(("/", "~")):
+        path = url
+    else:
+        return None
+    path = os.path.abspath(os.path.expanduser(path))
+    return "file://" + urllib.parse.quote(path)
+
+
+def open_local(link_id):
+    """Open the local file behind a link card in the desktop's browser, by
+    running open-here on it, as a Claude agent would from a terminal. Only a
+    file that a card on the board points at: never a path the page names.
+    (True, None) if started, else (False, why)."""
+    with _links_lock:
+        link = next((l for l in _links if l.get("id") == link_id), None)
+    u = link.get("url") if link else None
+    if not isinstance(u, str) or not re.match(r"file:", u, re.I):
+        return False, "no such file card"
+    path = os.path.abspath(urllib.parse.unquote(urllib.parse.urlparse(u).path))
+    if not os.path.isfile(path):
+        return False, "file is gone: " + path
+    # open-here posts some files (.md and the like) back to the board when it
+    # knows which terminal it runs in; here it must open a browser window instead
+    env = {k: v for k, v in os.environ.items() if k not in ("BENCH_TERM", "WINLIST_TERM")}
+    for cmd in ("open-here", "xdg-open"):
+        try:
+            subprocess.Popen([cmd, path], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                             stderr=subprocess.DEVNULL, start_new_session=True, env=env)
+            return True, None
+        except OSError:
+            continue
+    return False, "neither open-here nor xdg-open is installed"
+
+
 def send_link(url=None, title=None, path=None, image=None, keep=None, tool=None, folder=None, origin="api",
               term=None, cwd=None, note=False, diff=None, text=None):
     """A card for the board: a web page (url), a markdown file (path), a
@@ -971,10 +1016,16 @@ def send_link(url=None, title=None, path=None, image=None, keep=None, tool=None,
         card = {"path": doc["path"], "title": title or doc["name"]}
     elif WEB_URL.fullmatch(url or ""):
         card = {"url": url, "title": title or fetch_title(url) or url.split("/")[2]}
+    elif local_file_url(url):
+        local = local_file_url(url)
+        path = urllib.parse.unquote(local[len("file://"):])
+        if not os.path.isfile(path):
+            return None, "no such file: " + path
+        card = {"url": local, "title": title or os.path.basename(path)}
     elif re.match(r"https?:", url or ""):
         return None, "bad url: it has a space or a control character in it (encode it, e.g. %20)"
     else:
-        return None, "give a url, a path to a markdown file, or an image"
+        return None, "give a url (web or file://), a path to a markdown file, or an image"
     with _links_lock:
         key = None if keep or origin == "page" else same_key(card)   # sent from outside only
         old = key and next((l for l in _links if same_key(l) == key), None)
@@ -1514,6 +1565,14 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(json.dumps({"error": "give a window id and a state"}), code=400)
             term_session(body.get("window"), body.get("session"))
             return self._send(json.dumps({"ok": True}))
+        if self.path.split("?")[0] == "/api/open":
+            try:
+                n = int(self.headers.get("Content-Length", 0))
+                body = json.loads(self.rfile.read(n) or b"{}")
+            except (ValueError, json.JSONDecodeError):
+                return self._send(json.dumps({"error": "bad request"}), code=400)
+            ok, err = open_local(body.get("id") if isinstance(body, dict) else None)
+            return self._send(json.dumps({"ok": True} if ok else {"error": err}), code=200 if ok else 404)
         if self.path.startswith("/api/links"):
             try:
                 n = int(self.headers.get("Content-Length", 0))
