@@ -1034,7 +1034,11 @@ const savedOut = id => savedOuts.get(id) || savedOuts.set(id, fetch('/api/termin
   .catch(() => new Uint8Array(0))).get(id);
 // whatever the old screen left switched on (full screen, hidden cursor), off again
 const OUT_END = '\x1b[?1049l\x1b[?25h\x1b[0m\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1006l';   // and mouse reporting
-async function restoreTerm(r, keep) {
+// the terminal that replaces a husk (Resume, Restore) is picked and typed into
+// once it is listed, as a new one is, unless you have moved on since; and the
+// husk that replaces a terminal Claude quit in is picked if that one was
+let pendingPick = null, pendingHusk = null;   // {id, asked} / the session id
+async function restoreTerm(r, keep, pick) {
   // the husk's size now, which may have been pulled since the server was told;
   // going.add takes the husk off the board, so it is read first
   const hk = husks.get(r.id), size = hk && !hk.dead ? { cols: hk.term.cols, rows: hk.term.rows } : r;
@@ -1059,6 +1063,10 @@ async function restoreTerm(r, keep) {
     const n = markOf('web:' + r.id);   // its bookmark goes with it to the new session
     if (n) { marks[n] = 'web:' + made.id; store.set('marks', marks); }
     if (out.length) pendingOut.set(made.id, out);
+    if (pick) {
+      const p = pendingPick = { id: made.id, asked: doneSince };
+      setTimeout(() => { if (pendingPick === p) pendingPick = null; }, 10000);   // never listed: give up
+    }
     if (!r.cwd_ok) moved++;
   }
   if (!keep && markOf('web:' + r.id)) setMark('web:' + r.id, false);   // closed: its bookmark too
@@ -1108,7 +1116,7 @@ function renderHusks() {
       // captive; the caption is the handle, as on a terminal
       el.addEventListener('pointerdown', e => {
         const act = e.target.dataset.act, cur = (data.lost || []).find(x => x.id === r.id) || r;
-        if (act) { e.preventDefault(); return restoreTerm(cur, act === 'restore'); }
+        if (act) { e.preventDefault(); return restoreTerm(cur, act === 'restore', true); }
         if (shifted(e) && !e.button && !e.target.closest('.grip')) { e.preventDefault(); e.stopPropagation(); return toggleMulti('husk:' + r.id); }
         if (e.target.closest('.grip')) return grab(e, husks.get(r.id).w, el);
         if (e.target.closest('.cap')) return drag(e, husks.get(r.id).w, el);
@@ -1155,6 +1163,13 @@ function renderHusks() {
     Object.assign(h.w, { at: r.at || layout['web:' + r.id] || [0, 0],   // an ended one: where its tile was
                        w: t.natural[0], h: t.natural[1] });
     place(el, h.w);
+    if (pendingHusk === r.id && h.w.w) {      // Claude quit in the picked tile: its husk is picked now
+      pendingHusk = null;
+      multi.clear();
+      sel = h.w.id;
+      el.classList.add('sel');
+      if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
+    }
   });
   husks.forEach((h, id) => {
     if (live.has(id)) return;
@@ -1207,6 +1222,11 @@ function render() {
   drawMarks();
   status(match, q);
   syncLens();
+  if (pendingPick && tileEls.has('web:' + pendingPick.id)) {     // the resumed terminal has arrived
+    const p = pendingPick;
+    pendingPick = null;
+    if (doneSince === p.asked) { via = 'new'; activate('web:' + p.id); }
+  }
 }
 
 function status(match, q) {
@@ -2519,7 +2539,15 @@ function dressTerm(el, w) {
   // a running session is reconnected whenever its socket has dropped; one that
   // has ended is closed, the way a terminal window goes when its shell exits
   if (w.term.alive) connect(t, id);
-  else if (!t.closing) { t.closing = true; via = 'exit'; closeTerm(id); }
+  else if (!t.closing) {
+    t.closing = true; via = 'exit';
+    // picked or typed into when Claude quit: the husk that replaces it is picked
+    if (sel === w.id || t.wrap.contains(document.activeElement)) {
+      pendingHusk = id;
+      setTimeout(() => { if (pendingHusk === id) pendingHusk = null; }, 10000);   // no husk came (a shell that exited)
+    }
+    closeTerm(id);
+  }
 }
 
 // What one character costs, worked out from what xterm.js actually laid out
@@ -3019,7 +3047,12 @@ function openTileMenu() {
   }
   if (w.term) return termMenu(w, anchor);
   if (w.link) return cardMenu(w, anchor);
-  if (w.husk) return tileMenu(anchor, [{ label: 'Close placeholder', key: 'x', close: () => closeHusk(w.husk) }]);
+  if (w.husk) {
+    const r = ((data && data.lost) || []).find(x => x.id === w.husk);
+    // Resume for one Claude quit in, Restore for one a restart took; Close arms first, as a terminal's does
+    return tileMenu(anchor, [...(r ? [{ label: r.ended ? 'Resume' : 'Restore', key: 'r', run: () => restoreTerm(r, true, true) }] : []),
+      { label: 'Close placeholder', key: 'x', close: () => closeHusk(w.husk) }]);
+  }
   toast('That tile has no options');
 }
 // each kind goes the way its own ⋯ closes it; nothing is left picked, and the view stays
@@ -3766,9 +3799,11 @@ document.addEventListener('keydown', e => {
     if (v) return startTile(v);
     return toast('Click a tile first, then <kbd>Super+Enter</kbd>');
   }
-  if (e.target.tagName === 'TEXTAREA') return;   // a terminal has the keyboard
+  const ctrlComma = e.code === 'Comma' && e.ctrlKey && !e.altKey && !e.metaKey && !e.shiftKey;
+  // a placeholder's screen may hold the focus, but it takes no typing: the menu key is still ours
+  if (e.target.tagName === 'TEXTAREA' && !(ctrlComma && e.target.closest('.husk'))) return;   // a terminal has the keyboard
   // Ctrl+, is the one key for the ⋯ menu (in a terminal it is caught by the terminal's own handler)
-  if (e.code === 'Comma' && e.ctrlKey && !e.altKey && !e.metaKey && !e.shiftKey && e.target.tagName !== 'INPUT' && !e.target.isContentEditable) {
+  if (ctrlComma && e.target.tagName !== 'INPUT' && (e.target.tagName === 'TEXTAREA' || !e.target.isContentEditable)) {
     e.preventDefault();
     return openTileMenu();
   }
