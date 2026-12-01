@@ -64,7 +64,7 @@ let arrangeKnown = false;    // the first poll has said whether the server has o
 let arrangeAt = '';          // what the server last had
 let arrangeTimer = 0, arrangeBusy = 0, arrangeDone = 0;
 const arrangeNow = () => JSON.stringify({ groups,   // the server's key order, so an echo compares equal
-  layout: Object.fromEntries(Object.entries(layout).filter(([k]) => !k.startsWith('link:'))), scales });
+  layout: Object.fromEntries(Object.entries(layout).filter(([k]) => !k.startsWith('link:') && !parkedIds().has(k))), scales });
 const arrangeOf = a => JSON.stringify({ groups: a.groups, layout: a.layout, scales: a.scales });
 // the browser's own copy goes to one backup key, not away, in case the server's is wrong
 function backupLocal() {
@@ -876,23 +876,99 @@ function disarm() {
 // the leftover shell starts, and mount() notes it in toolDone. A session that
 // is gone from the list (closed, ended, a reboot's husk) is not running either.
 const toolDone = new Set();           // session ids whose command has finished
+// What a tool's output said about its run, found by the page in the terminal's
+// stream (a reload replays it): the exit code and seconds from the done marker,
+// the latest line, the steps and the links the script printed (OSC 777
+// `bench-tool-step;<name>`, `bench-tool-link;<url>;<label>`)
+const toolInfo = new Map();           // session id -> {code, secs, line, steps, links}
+const infoOf = id => { let i = toolInfo.get(id); if (!i) toolInfo.set(id, i = { code: null, secs: null, line: '', steps: [], links: [] }); return i; };
+const MAX_LINKS = 4, MAX_STEPS = 6;
+function lastLine(term) {
+  const b = term.buffer.active, end = b.baseY + term.rows - 1;
+  for (let i = end; i >= Math.max(0, end - 200); i--) {
+    const ln = b.getLine(i), s = ln && ln.translateToString(true).trim();
+    if (s) return s.slice(0, 300);
+  }
+  return '';
+}
+function toolMarker(id, term, d) {
+  const [kind, ...rest] = d.split(';');
+  if (!kind.startsWith('bench-tool-')) return false;
+  const i = infoOf(id);
+  if (kind === 'bench-tool-done') {
+    if (toolDone.has(id)) return true;
+    i.line = lastLine(term) || i.line;               // before the shell that is left behind draws its prompt
+    i.code = rest[0] !== undefined && /^\d+$/.test(rest[0]) ? +rest[0] : null;
+    i.secs = rest[1] !== undefined && /^\d+$/.test(rest[1]) ? +rest[1] : null;
+    toolDone.add(id);
+  } else if (kind === 'bench-tool-step') {
+    const name = rest.join(';').trim();
+    if (!name || (i.steps.length && i.steps[i.steps.length - 1] === name)) return true;
+    i.steps.push(name);
+  } else if (kind === 'bench-tool-link') {
+    const url = (rest[0] || '').trim(), label = rest.slice(1).join(';').trim();
+    if (!/^https?:\/\//i.test(url)) return true;
+    i.links = i.links.filter(v => v.url !== url);
+    i.links.push({ url, label });
+    if (i.links.length > MAX_LINKS) i.links.shift();
+  } else return true;
+  redrawTools();
+  return true;
+}
+// the latest line is read while the run goes, at most a few times a second,
+// and written straight into the card: no redraw of the board for it
+const lineTimers = new Map();
+function toolLineSoon(id, term) {
+  if (lineTimers.has(id) || toolDone.has(id) || !links.some(l => l.tool && l.run === id)) return;
+  lineTimers.set(id, setTimeout(() => {
+    lineTimers.delete(id);
+    if (toolDone.has(id)) return;
+    const i = infoOf(id), s = lastLine(term);
+    if (s && s !== i.line) { i.line = s; paintLine(id); }
+  }, 250));
+}
+function paintLine(id) {
+  const l = links.find(v => v.tool && v.run === id), el = l && tileEls.get('link:' + l.id);
+  const e = el && el.querySelector('.tline');
+  if (e) e.textContent = infoOf(id).line;
+}
 function toolRunning(l) {
   return !!(l.run && !toolDone.has(l.run) && data && data.windows.some(v => v.term && v.term.session === l.run && v.term.alive));
 }
 // a card is only redrawn when its key changes, so running goes into the key
-const redrawTools = () => { if (data) render(); };
+let redrawQueued = false;
+const redrawTools = () => {
+  if (redrawQueued) return;
+  redrawQueued = true;
+  requestAnimationFrame(() => { redrawQueued = false; if (data) render(); });
+};
+// the terminals that live inside a tool card, and the card of one
+const toolOf = session => links.find(l => l.tool && l.run === session);
+const parkedIds = () => new Set(links.filter(l => l.tool && l.run).map(l => 'web:' + l.run));
+const toolHostWin = session => { const l = toolOf(session); return l && data && data.windows.find(w => w.id === 'link:' + l.id); };
+// the terminal's own window when the card is expanded and its terminal is alive
+const toolTerm = l => l.tool && l.open && l.run && data
+  ? data.windows.find(v => v.term && v.term.alive && v.term.session === l.run) : null;
+// idle, run, ok or fail: what the card says about its last run
+function toolState(l) {
+  if (!l.run || !data || !data.windows.some(v => v.term && v.term.session === l.run && v.term.alive)) return 'idle';
+  if (!toolDone.has(l.run)) return 'run';
+  const c = infoOf(l.run).code;
+  return c === null || c === 0 ? 'ok' : 'fail';
+}
+const fmtSecs = s => s < 60 ? s + 's' : Math.floor(s / 60) + 'm ' + String(s % 60).padStart(2, '0') + 's';
 const toolBusy = new Set();           // ids of buttons with a press still resolving
 async function runTool(l, w, restart) {
   if (toolBusy.has(w.id)) return;
   const live = toolRunning(l);
   // the confirming second press of a restart is a restart, however it is made
   if (armed && armed.id === w.id && armed.restart) restart = true;
-  // pressing a running tool shows its terminal; only Shift or ↻ starts it over
+  // pressing a running tool opens its card up to show the terminal; only Shift or ↻ starts it over
   if (live && !restart) {
-    const id = 'web:' + l.run;
-    if (!markTile(id)) return;
     disarm();
-    return jumpCard(id);
+    setOpen(w, true);
+    sel = 'web:' + l.run;
+    return render();
   }
   const wasArmed = !!(armed && armed.id === w.id);
   if (wasArmed) disarm();
@@ -914,8 +990,7 @@ async function runTool(l, w, restart) {
     if (live) {
       // Ctrl-C first, as the user would, then close the tile the way its own
       // close button does; the DELETE kills whatever is left
-      const old = terms.get(l.run);
-      if (old && old.ws && old.ws.readyState === 1) old.ws.send(utf8.encode('\x03'));
+      stopTool(l);
       await new Promise(r => setTimeout(r, 150));
       await closeTerm(l.run);
     }
@@ -923,6 +998,18 @@ async function runTool(l, w, restart) {
     const id = await newTerm({ argv: t.argv, cwd: l.dir, corner: [x + w.w + GRID, y] });
     if (id) { l.run = id; sendCard(l, { run: id }); render(); }
   } finally { toolBusy.delete(w.id); }
+}
+// Ctrl-C to the tool's terminal, as the user would type it
+function stopTool(l) {
+  const t = l.run && terms.get(l.run);
+  if (t && t.ws && t.ws.readyState === 1) t.ws.send(utf8.encode('\x03'));
+}
+// the card shows its terminal inside it (open) or only the run's state
+function setOpen(w, on) {
+  const l = w.link;
+  if (!!l.open === on) return;
+  if (on) l.open = true; else delete l.open;
+  sendCard(l, { open: on });
 }
 function closeTools() {
   removeEventListener('pointerdown', outside);
@@ -1625,8 +1712,8 @@ const isCard = w => w.link && !w.link.image && !w.link.path && !w.link.note && !
 function linkWin(l) {
   return { id: 'link:' + l.id, link: l, title: cardTitle(l),
            app: l.tool ? 'Tool' : l.diff ? 'Diff' : l.image ? 'Image' : l.path ? (isMdPath(l.path) ? 'Markdown' : 'Text') : l.note ? 'Markdown' : cardHost(l.url),
-           w: l.w || (l.image ? 640 : l.path || l.diff ? 720 : l.tool ? 240 : l.note ? 360 : 320),
-           h: l.h || (l.image ? 480 : l.path || l.diff ? 900 : l.tool ? 96 : l.note ? 300 : 76),
+           w: l.w || (l.image ? 640 : l.path || l.diff ? 720 : l.tool ? 260 : l.note ? 360 : 320),
+           h: l.h || (l.image ? 480 : l.path || l.diff ? 900 : l.tool ? 150 : l.note ? 300 : 76),
            x: 0, y: 0, z: 1e9, desktop: null };
 }
 
@@ -1919,7 +2006,7 @@ async function askGitHub() {
 // what a card shows; it is drawn again only when this changes
 function cardKey(w) {
   const gh = ghOf(w);
-  return w.link.tool ? ['tool', w.link.tool, w.link.dir, w.link.cmd, w.link.about, toolRunning(w.link)].join('\n')
+  return w.link.tool ? ['tool', w.link.tool, w.link.dir, w.link.cmd, w.link.about, toolSig(w.link), armed && armed.id === w.id].join('\n')
     : w.link.image ? w.link.image
     : w.link.note ? 'md ' + (docEdit && docEdit.id === w.id ? 'edit' : cardTitle(w.link) + '\n' + (w.link.text || ''))
     : w.link.diff ? diffKey(w)
@@ -1949,22 +2036,51 @@ function imgCard(pic, w) {
 }
 
 
-// a tool's card is its button: press it to run the tool beside it
+// what a tool card shows of its run, apart from the command; it is drawn again when this changes
+function toolSig(l) {
+  const st = toolState(l), i = l.run && toolInfo.get(l.run);
+  return [st, !!l.open, i && st !== 'idle' ? JSON.stringify([i.code, i.secs, i.steps, i.links]) : ''].join(' ');
+}
+// a tool's card is its button, what its run is doing, and its terminal when expanded
 function toolCard(pic, w) {
-  pic.className = 'pic card tool';
+  const l = w.link, st = toolState(l), live = st === 'run', i = st === 'idle' ? null : infoOf(l.run);
+  pic.className = 'pic card tool' + (l.open && l.run ? ' open' : '');
   pic.style.cssText = '';
-  const live = toolRunning(w.link);
-  pic.innerHTML = `<button class="runbtn${live ? ' live' : ''}" title="${live ? 'Running: show its terminal (Shift to restart)'
-      : 'Run ' + esc(w.link.tool) + ' in a new terminal (or Enter)'}">${live ? '<i class="rundot"></i>' : '▶ '}<span></span></button>`
-    + (live ? '<button class="rerun" title="Restart: stop it and run it again">↻</button>' : '')
-    + `<code class="cli"></code><div class="url"></div>`;
-  pic.querySelector('.runbtn span').textContent = live ? w.link.tool + ' · running' : w.link.tool;
-  pic.querySelector('.cli').textContent = w.link.cmd || '';   // what it runs, as the file says now
+  const btn = `<button class="runbtn${live ? ' live' : ''}" title="${live ? 'Running: expand to see its terminal (Shift to restart)'
+    : 'Run ' + esc(l.tool) + ' in its terminal (or Enter)'}"><span></span></button>`;
+  const steps = i ? i.steps.slice(-MAX_STEPS).map((n, k, all) => {
+    const last = k === all.length - 1;
+    const mark = !last || st === 'ok' ? '<b class="ok">✓</b>' : st === 'fail' ? '<b class="bad">✗</b>' : '<i class="spin"></i>';
+    return `<li>${mark}<span></span></li>`;
+  }).join('') : '';
+  pic.innerHTML = `<div class="thead"><div class="trow">${btn}`
+    + (live ? '<button class="rerun" title="Restart: stop it and run it again">↻</button><button class="tstop" title="Stop: send Ctrl-C to it">■ Stop</button>' : '')
+    + (st !== 'idle' ? `<button class="texp" title="${l.open ? 'Fold the terminal away' : 'Show its terminal here'}">${l.open ? '▾' : '▸'}</button>` : '')
+    + `</div>`
+    + (st === 'idle' ? '' : `<div class="tstat ${st}">${live ? '<i class="spin"></i>Running'
+        : st === 'ok' ? '✅ Done' : '❌ Failed' + (i.code ? ' (exit ' + i.code + ')' : '')}${!live && i.secs !== null ? ' · ' + fmtSecs(i.secs) : ''}</div>`
+      + `<div class="tline"></div>` + (steps ? `<ul class="tsteps">${steps}</ul>` : '')
+      + (i.links.length ? `<div class="tlinks">${i.links.map(() => '<a class="tlink" href="#"></a>').join('')}</div>` : ''))
+    + `<code class="cli"></code><div class="url"></div></div>`;
+  pic.querySelector('.runbtn span').textContent = (live ? '' : '▶ ') + l.tool;
+  if (i) {
+    pic.querySelector('.tline').textContent = i.line;
+    pic.querySelectorAll('.tsteps li span').forEach((e, k, all) => { e.textContent = i.steps.slice(-MAX_STEPS)[k]; });
+    pic.querySelectorAll('.tlink').forEach((a, k) => {
+      const v = i.links[k];
+      a.dataset.url = v.url;
+      a.title = v.url;
+      a.textContent = v.label || v.url.replace(/^https?:\/\//, '');
+    });
+  }
+  pic.querySelector('.cli').textContent = l.cmd || '';   // what it runs, as the file says now
   if (armed && armed.id === w.id) {   // waiting for the second press: say so on the button
     pic.querySelector('.runbtn').classList.add('armed');
-    pic.querySelector('.runbtn span').textContent = 'Press again to ' + (live ? 'restart ' : 'run ') + w.link.tool;
+    pic.querySelector('.runbtn span').textContent = 'Press again to ' + (live ? 'restart ' : 'run ') + l.tool;
   }
-  pic.querySelector('.url').textContent = [shortPath(w.link.dir), w.link.about].filter(Boolean).join(' · ');
+  pic.querySelector('.url').textContent = [shortPath(l.dir), l.about].filter(Boolean).join(' · ');
+  // the terminal goes under this, so its height is what the card must know
+  toolHdr.set(w.id, pic.querySelector('.thead').offsetHeight);
 }
 
 function card(pic, w) {
@@ -2098,6 +2214,7 @@ function inboxCard(l) {
 function closeLink(id) {
   if (markOf(id)) setMark(id, false);
   const l = links.find(v => 'link:' + v.id === id);
+  if (l && l.tool && l.run) closeTerm(l.run);      // its terminal lives in the card
   if (l) sendCard(l, null);
   links = links.filter(v => v !== l);
   delete layout[id];
@@ -2107,8 +2224,41 @@ function closeLink(id) {
   render();
 }
 
+// An expanded tool card holds its terminal's real tile: the card is sized to
+// header + terminal, and the terminal is put under the header, wherever the
+// card goes (the reverse of an attached card following its terminal). The card's
+// text is at screen size and the terminal scales with the zoom, so both are
+// worked out from the zoom each time and never shared between pages.
+const toolHdr = new Map();           // card id -> screen px its header takes
+const TPAD = 8;                      // screen px around the terminal inside the card
+const toolTop = w => CAP_H + 2 + (toolHdr.get(w.id) || 100) + 8;   // caption, border, padding, header, gap
+function fitToolCard(w) {
+  const v = toolTerm(w.link);
+  if (!v) return null;
+  const t = terms.get(v.term.session), cap = t && t.capH ? t.capH : CAP_H, [tw, th] = termSize(v);
+  w.w = tw + (2 * TPAD + 2) / zoom;
+  w.h = (toolTop(w) + TPAD + 1) / zoom + (th - cap) + cap / zoom;
+  return v;
+}
+function parkTerm(w, v) {
+  const [x, y] = seatOf(w);
+  layout[v.id] = [x + (TPAD + 1) / zoom, y + toolTop(w) / zoom];
+  const tel = tileEls.get(v.id);
+  if (tel) place(tel, v);
+  return tel;
+}
+
 function place(el, w) {
   queueSticks();                     // a tile moved: the backdrops follow it
+  if (w.link && w.link.tool) {
+    const v = fitToolCard(w), tel = v && parkTerm(w, v);
+    if (tel) tel.style.zIndex = el.classList.contains('dragging') ? 61 : '';   // above the card in hand
+    else {                           // folded: its own size again, the terminal waits hidden behind it
+      w.w = w.link.w || 260; w.h = w.link.h || 150;
+      const hv = w.link.run && data && data.windows.find(x => x.term && x.term.session === w.link.run);
+      if (hv) { layout[hv.id] = seatOf(w).slice(); const hel = tileEls.get(hv.id); if (hel) place(hel, hv); }
+    }
+  }
   let [x, y] = seatOf(w);
   const s = w.link && w.link.stick, st = s && s.side === 'b' && terms.get(s.t);
   // a terminal's caption stays at screen size, so its bottom edge moves with
@@ -2172,6 +2322,7 @@ function drag(e, w, el) {
   el.setPointerCapture(e.pointerId);
   const move = ev => {
     const dx = ev.clientX - sx, dy = ev.clientY - sy;
+    if (w.term && toolOf(w.term.session)) return;   // a terminal in a card goes where the card goes
     if (!moved && Math.abs(dx) + Math.abs(dy) < 5) return;   // still a click
     if (!moved) {
       moved = true;
@@ -2321,11 +2472,8 @@ function mount(w) {
   term.onRender(() => termDrew(id));
   // a project tool's command has finished (see toolRunning); a reload replays
   // the scrollback through here too, so the marker is found again
-  term.parser.registerOscHandler(777, d => {
-    if (d !== 'bench-tool-done') return false;
-    if (!toolDone.has(id)) { toolDone.add(id); redrawTools(); }
-    return true;
-  });
+  term.parser.registerOscHandler(777, d => toolMarker(id, term, d));
+  term.onRender(() => toolLineSoon(id, term));
   term.onTitleChange(s => {
     t.title = s;
     if (t.cap && s) t.cap.querySelector('.t2').textContent = s;
@@ -2723,6 +2871,14 @@ function followSticks() {
     layout[w.id] = at;
     if (el) place(el, w);
     moved = true;
+  }
+  // a terminal parked in an expanded card goes where its card is
+  for (const w of data.windows) {
+    const v = w.link && toolTerm(w.link), el = v && tileEls.get(w.id);
+    if (!el) continue;
+    const had = JSON.stringify(layout[v.id]);
+    place(el, w);
+    if (JSON.stringify(layout[v.id]) !== had) moved = true;
   }
   return moved;
 }
@@ -3219,6 +3375,15 @@ function renderCanvas(match) {
           e.preventDefault(); e.stopPropagation();
           return runTool(win.link, win, e.shiftKey || !!e.target.closest('.rerun'));
         }
+        if (e.target.closest('.tstop')) { e.preventDefault(); e.stopPropagation(); return stopTool(win.link); }
+        if (e.target.closest('.texp')) {
+          e.preventDefault(); e.stopPropagation();
+          setOpen(win, !win.link.open);
+          if (win.link.open) sel = 'web:' + win.link.run;
+          return render();
+        }
+        const tl = e.target.closest('.tlink');
+        if (tl) { e.preventDefault(); e.stopPropagation(); return void window.open(tl.dataset.url, '_blank', 'noopener'); }
         if (e.target.closest('.diffbtn')) { e.preventDefault(); e.stopPropagation(); return openDiff(win); }
         if (shifted(e) && !e.button && !e.target.closest('.more, .grip')) {    // gathers, never drags or types
           e.preventDefault(); e.stopPropagation();
@@ -3262,7 +3427,8 @@ function renderCanvas(match) {
     el.win = w;                       // the drag handler always wants the fresh one
     el.className = 'tile' + (w.term ? ' term' : '') + (w.link ? ' link' : '')
       + (match(w) ? '' : ' off') + (w.id === sel || multi.has(w.id) ? ' sel' : '') + (pings.has(w.id) ? ' ping' : '') + (arrivals.has(w.id) ? ' arrive' : '')
-      + (cstate[w.id] ? ' cs-' + cstate[w.id].state : '') + (w.link && w.link.stick ? ' stuck' : '');
+      + (cstate[w.id] ? ' cs-' + cstate[w.id].state : '') + (w.link && w.link.stick ? ' stuck' : '')
+      + (w.term && toolOf(w.term.session) ? ' parked' + (toolOf(w.term.session).open ? '' : ' folded') : '');
     if (w.link && w.link.stick) el.dataset.stuck = w.link.stick.side; else delete el.dataset.stuck;
     if (w.term) {
       el.title = [w.term.running, w.term.cwd, w.title].filter(Boolean).join(' — ') + ` · pid ${w.pid}`;
@@ -3520,10 +3686,18 @@ addEventListener('pointercancel', liftFinger, true);
 // moved at all when it is in front already)
 function toFront(el) {
   const box = $('#tiles');
-  if (!el || box.lastElementChild === el) return;
-  const dw = el.querySelector('.docwrap'), at = dw && [dw.scrollTop, dw.scrollLeft];
-  box.append(el);
-  if (at) [dw.scrollTop, dw.scrollLeft] = at;
+  if (!el) return;
+  // a terminal parked in a card goes up with it, and stays above it
+  const w = el.win, host = w && w.term && toolHostWin(w.term.session), hel = host && tileEls.get(host.id);
+  const kid = w && w.link && w.link.tool && w.link.run && tileEls.get('web:' + w.link.run);
+  const chain = hel ? [hel, el] : kid ? [el, kid] : [el];
+  const last = chain[chain.length - 1];
+  if (box.lastElementChild === last && (chain.length === 1 || chain[0].nextElementSibling === last)) return;
+  for (const e of chain) {
+    const dw = e.querySelector('.docwrap'), at = dw && [dw.scrollTop, dw.scrollLeft];
+    box.append(e);
+    if (at) [dw.scrollTop, dw.scrollLeft] = at;
+  }
 }
 
 let via = null;                        // see how(), in the usage log
