@@ -196,6 +196,31 @@
            border-radius:6px; padding:2px 8px; cursor:pointer; margin-top:2px }
   .rerun:hover { background:var(--accent); color:#fff }
   .runbtn.armed { background:var(--bg, #fff); color:var(--accent); box-shadow:inset 0 0 0 2px var(--accent) }
+  /* a tool card: the button and what its run is doing, then (expanded) its terminal's own tile, put under the header */
+  .pic.card.tool { justify-content:flex-start }
+  .pic.card.tool .thead { display:flex; flex-direction:column; align-items:flex-start; gap:3px; min-width:0; max-width:100% }
+  .pic.card.tool .cli { max-height:4.1em }
+  .trow { display:flex; align-items:center; gap:6px; max-width:100% }
+  .tstop, .texp { font:inherit; font-size:13px; color:var(--fg); background:none; border:1px solid var(--line, #8886);
+                  border-radius:6px; padding:2px 8px; cursor:pointer; margin-top:2px; white-space:nowrap }
+  .tstop:hover, .texp:hover { background:var(--accent); color:#fff }
+  .tstat { font-size:13px; font-weight:600; display:flex; align-items:center; gap:6px; white-space:nowrap }
+  .tstat.fail { color:#c0392b }
+  .tline { font:12px/1.35 ui-monospace, monospace; color:var(--dim, #888); white-space:pre; max-width:100%;
+           overflow:hidden; text-overflow:ellipsis; min-height:1.35em }
+  .tsteps { list-style:none; margin:0; padding:0; font-size:12.5px; line-height:1.4 }
+  .tsteps li { display:flex; align-items:center; gap:6px; white-space:nowrap }
+  .tsteps b { width:12px; text-align:center }
+  .tsteps b.ok { color:#2e7d4f }
+  .tsteps b.bad { color:#c0392b }
+  .tlinks { display:flex; flex-wrap:wrap; gap:2px 10px; font-size:12.5px; max-width:100% }
+  .tlink { color:var(--accent); text-decoration:underline; white-space:nowrap; max-width:100%; overflow:hidden; text-overflow:ellipsis }
+  .spin { display:inline-block; width:11px; height:11px; flex:none; border:2px solid var(--accent); border-right-color:transparent;
+          border-radius:50%; animation:spin .8s linear infinite }
+  @keyframes spin { to { transform:rotate(360deg) } }
+  /* a terminal parked in its card is moved by the card, and out of sight while the card is folded */
+  .tile.term.parked .cap { cursor:default }
+  .tile.term.folded { visibility:hidden; pointer-events:none }
   .card .ttl span { min-width:0; overflow:hidden; text-overflow:ellipsis }
   .card .ttl img { width:16px; height:16px; flex:none }
   .card .url img { width:14px; height:14px; margin-right:6px; vertical-align:-3px }

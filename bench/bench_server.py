@@ -1087,6 +1087,11 @@ def change_link(lid, body):
                     link["run"] = r
                 else:
                     link.pop("run", None)
+            if link.get("tool") and "open" in body:  # the card shows its terminal inside it, or not
+                if body["open"] is True:
+                    link["open"] = True
+                else:
+                    link.pop("open", None)
             if link.get("note") and isinstance(body.get("text"), str):
                 link["text"] = body["text"][:200000]
         _save_links()
@@ -1747,6 +1752,12 @@ def project_tools(folder):
     leaves a shell behind, so Ctrl-C stops a server without losing its tile:
     the trap is a handler, not an ignore, so the tool itself still gets the
     Ctrl-C while bash lives on past it.
+
+    A script can tell its card more by printing OSC 777 markers (invisible in
+    the terminal; the page reads them from the output, so a reload finds them):
+        printf '\\e]777;bench-tool-step;%s\\a' "Build"             # a step; earlier ones show as done
+        printf '\\e]777;bench-tool-link;%s;%s\\a' "$url" "Preview"  # a link (label optional)
+    The wrapper itself adds `bench-tool-done;<exit code>;<seconds>` after the command.
     """
     folder = os.path.expanduser(folder)
     if not os.path.isdir(folder):
@@ -1776,10 +1787,12 @@ def project_tools(folder):
         about = str(t.get("about") or "").strip() or cmd.splitlines()[0]
         found.append({"name": str(t["name"]).strip(), "about": about, "cmd": cmd,
                       "confirm": t.get("confirm") is True,
-                      # the printf is the "command finished" signal the page listens for (OSC 777): it
-                      # comes after the command and before the shell that is left behind
-                      "argv": ["bash", "-c", "trap : INT\n%s\nprintf '\\033]777;bench-tool-done\\007'\nexec %s -i"
-                               % (cmd, shlex.quote(shell))]})
+                      # the printf is the "command finished" signal the page listens for (OSC 777), with the
+                      # exit code and the seconds it took: it comes after the command and before the shell
+                      # that is left behind
+                      "argv": ["bash", "-c", "trap : INT\n__bt=$(date +%%s)\n%s\n__bc=$?\n"
+                               "printf '\\033]777;bench-tool-done;%%s;%%s\\007' \"$__bc\" $(( $(date +%%s) - __bt ))\n"
+                               "exec %s -i" % (cmd, shlex.quote(shell))]})
     return found, None
 
 
