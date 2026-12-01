@@ -2273,9 +2273,9 @@ function place(el, w) {
   queueSticks();                     // a tile moved: the backdrops follow it
   if (w.link && w.link.tool) {
     const v = fitToolCard(w), tel = v && parkTerm(w, v);
-    if (tel) tel.style.zIndex = el.classList.contains('dragging') ? 61 : '';   // above the card in hand
+    if (tel) { w.fitted = true; tel.style.zIndex = el.classList.contains('dragging') ? 61 : ''; }   // above the card in hand
     else {                           // folded: its own size again, the terminal waits hidden behind it
-      w.w = w.link.w || 260; w.h = w.link.h || 150;
+      if (w.fitted) { w.fitted = false; w.w = w.link.w || 260; w.h = w.link.h || 150; }   // only coming back from expanded: a drag resize sticks
       const hv = w.link.run && data && data.windows.find(x => x.term && x.term.session === w.link.run);
       if (hv) { layout[hv.id] = seatOf(w).slice(); const hel = tileEls.get(hv.id); if (hel) place(hel, hv); }
     }

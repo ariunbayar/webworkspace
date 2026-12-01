@@ -496,6 +496,7 @@ Each entry:
 - **Why:** The state of a run and its output belong with its button; a second tile to find, close and tidy was the cost of every press.
 - **Status:** trying
 - **Notes:** A parked terminal's spot and an expanded card's size are worked out by each page from its own zoom (the card's text is screen size, the terminal scales), and are not saved to the server, for the reason given under "An attached card's spot is worked out by each page". A script that calls `exit` itself ends the terminal before the done marker, as before.
+- **Amended 2026-12-01:** folded cards resize like other cards (the size is saved on the card); expanded ones follow their terminal's size.
 
 ### Shift+click selects several; `.` opens the menu, `x` twice closes
 - **Replaced 2026-11-23:** the menu key is now Ctrl+, (see "Ctrl+, opens a terminal's menu while typing; dmb shortcuts"); plain `.` is retired.
