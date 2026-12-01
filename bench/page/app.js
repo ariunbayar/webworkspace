@@ -1042,6 +1042,7 @@ async function restoreTerm(r, keep, pick) {
   // the husk's size now, which may have been pulled since the server was told;
   // going.add takes the husk off the board, so it is read first
   const hk = husks.get(r.id), size = hk && !hk.dead ? { cols: hk.term.cols, rows: hk.term.rows } : r;
+  const asked = doneSince;          // read now: a key or click during the awaits below means you went elsewhere
   going.add(r.id);
   renderHusks();
   let moved = 0;
@@ -1064,7 +1065,7 @@ async function restoreTerm(r, keep, pick) {
     if (n) { marks[n] = 'web:' + made.id; store.set('marks', marks); }
     if (out.length) pendingOut.set(made.id, out);
     if (pick) {
-      const p = pendingPick = { id: made.id, asked: doneSince };
+      const p = pendingPick = { id: made.id, asked };
       setTimeout(() => { if (pendingPick === p) pendingPick = null; }, 10000);   // never listed: give up
     }
     if (!r.cwd_ok) moved++;
@@ -3327,6 +3328,14 @@ function renderCanvas(match) {
   tileEls.forEach((el, id) => {
     if (live.has(id)) return;
     tileEls.delete(id);               // first: removing it can blur a markdown card, which renders again
+    // Claude quit here (the server lists no such window, only a husk in data.lost,
+    // so dressTerm never sees it dead): if this tile was picked or typed into,
+    // the husk that replaces it is picked, by renderHusks just after this
+    if (id.startsWith('web:') && ((data.lost || []).some(r => r.ended && r.id === id.slice(4)))
+        && (sel === id || el.contains(document.activeElement))) {
+      pendingHusk = id.slice(4);
+      setTimeout(() => { if (pendingHusk === id.slice(4)) pendingHusk = null; }, 10000);
+    }
     el.remove();
     const t = terms.get(id.slice(4));         // a session that has gone for good
     if (id.startsWith('web:') && t) {
