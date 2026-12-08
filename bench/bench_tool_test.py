@@ -50,7 +50,26 @@ def api(base, method, path, body=None):
         return e.code, json.loads(e.read() or b"{}")
 
 
+def old_pty_case():
+    """A pty_server that does not report tool_done: the guard stands aside."""
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import bench_server as bs
+    sent = []
+    fake = type("H", (), {"_send": lambda self, body, code=200: sent.append((code, json.loads(body)))})()
+    bs._links[:] = [{"id": "c1", "tool": "serve", "run": "5"}]
+    bs._save_links = lambda: None
+
+    def pty(path, method="GET", body=None, timeout=1):
+        if path == "/sessions" and method == "GET":
+            return {"sessions": [{"id": "5", "alive": True}]}      # no tool_done key
+        return {"id": "6"}
+    bs.pty = pty
+    bs.Handler._start_tool(fake, "c1", {})
+    check("an old pty_server (no tool_done) starts a new run as before", sent and sent[0][0] == 201 and sent[0][1]["id"] == "6", str(sent))
+
+
 def main():
+    old_pty_case()
     here = os.path.dirname(os.path.abspath(__file__))
     tmp = tempfile.mkdtemp(prefix="bench-tool-test-")
     env = dict(os.environ, XDG_STATE_HOME=os.path.join(tmp, "state"))

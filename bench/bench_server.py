@@ -1672,7 +1672,8 @@ class Handler(BaseHTTPRequestHandler):
             if run:
                 listed = pty("/sessions") or {}
                 old = next((s for s in listed.get("sessions", []) if s.get("id") == run and s.get("alive") and not s.get("tool_done")), None)
-                if old:
+                # an older pty_server does not say whether the command finished (no tool_done key): start as before
+                if old and "tool_done" in old:
                     old["reused"] = True
                     return self._send(json.dumps(old), code=200)
             made = pty("/sessions", "POST", body, timeout=5)
