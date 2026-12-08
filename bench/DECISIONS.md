@@ -498,6 +498,13 @@ Each entry:
 - **Notes:** A parked terminal's spot and an expanded card's size are worked out by each page from its own zoom (the card's text is screen size, the terminal scales), and are not saved to the server, for the reason given under "An attached card's spot is worked out by each page". A script that calls `exit` itself ends the terminal before the done marker, as before.
 - **Amended 2026-12-01:** folded cards resize like other cards (the size is saved on the card); expanded ones follow their terminal's size.
 
+### Stop and close always end the whole tool; one run per card
+- **Q:** Stop did nothing without an open socket, closing could leave a child that ignores SIGHUP running, and a press could start two runs.
+- **A:** Stop sends Ctrl-C over the terminal's socket when it is open; otherwise it asks the server, which sends SIGINT to the run's whole process group (INT only), and toasts "Couldn't stop <tool>" if neither works. Close sends SIGHUP, then three seconds later SIGKILL to the group, always, using the group id noted at start, so it still works after the shell itself has exited. Starting a tool names its card, and the server starts nothing while that card's run is still going (command not finished): it answers with the running terminal instead. Restart closes the old run first, and a finished run (only its shell left) does not block. The page also holds the button busy for the whole press.
+- **Why:** Two tabs, or a press between the tools fetch and the start, got past the page-only guard. A server-side check, start and note on the card in one step cannot be raced.
+- **Status:** trying
+- **Notes:** The group id of an ended session is not signalled after 30 seconds, in case the number was reused.
+
 ### Shift+click selects several; `.` opens the menu, `x` twice closes
 - **Replaced 2026-11-23:** the menu key is now Ctrl+, (see "Ctrl+, opens a terminal's menu while typing; dmb shortcuts"); plain `.` is retired.
 - **Q:** Can several tiles be closed at once, without a bare key that closes by accident?

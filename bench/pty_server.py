@@ -95,6 +95,7 @@ class Session:
         self.buf = bytearray()          # scrollback, so a reload can catch up
         self.clients = set()            # WSConn, everyone attached right now
         self.lock = threading.Lock()
+        self.tool_done = False
         self._tail = b""                # a title sequence split across two reads
         self.dirty = False              # output not yet saved to TERMS_DIR
         self.out_file = os.path.join(TERMS_DIR, sid + ".out")
@@ -144,6 +145,7 @@ class Session:
             os._exit(127)
 
         self.pid, self.fd = pid, fd
+        self.pgid = pid                 # the child is its own group's leader; kept, since getpgid fails once it is gone
         _set_size(fd, cols, rows)
         threading.Thread(target=self._pump, daemon=True).start()
 
@@ -198,6 +200,8 @@ class Session:
     def _note_title(self, data):
         # a sequence can be split across two reads, so the tail of the last one
         # is rescanned with this one
+        if b"777;bench-tool-done;" in self._tail + data:
+            self.tool_done = True       # a tool's command has finished; what is left is its shell
         found = _OSC.findall(self._tail + data)
         if found:
             self.title = found[-1].decode("utf-8", "replace")
@@ -261,6 +265,7 @@ class Session:
             "started": round(self.started, 3),
             "age": round(time.time() - self.started, 1),
             "alive": self.alive(),
+            "tool_done": self.tool_done,
             "exit": self.exit,
             "ended": round(self.ended, 3) if self.ended else None,
             "scrollback": size,
@@ -295,12 +300,12 @@ class Session:
 
     def hangup(self):
         """What closing a terminal window does: SIGHUP, and let go."""
-        if not self.alive():
+        if self._stale():
             return
         try:
-            os.killpg(os.getpgid(self.pid), signal.SIGHUP)
+            os.killpg(self.pgid, signal.SIGHUP)
         except OSError:
-            return
+            pass                        # the leader is gone, but the sweep below may still have a group to take down
         # closing a terminal window is a request, not a negotiation: anything
         # still there in a moment is taken down. The timer is a daemon, so
         # waiting on it is never what keeps the program from exiting.
@@ -308,13 +313,31 @@ class Session:
         later.daemon = True
         later.start()
 
+    def _stale(self):
+        """Ended long ago: its pid may have been handed to somebody else by now."""
+        return self.ended is not None and time.time() - self.ended > 30
+
     def kill(self):
-        if not self.alive():
+        # no alive() check: the shell may be gone while its children are not.
+        # An empty group is only a ProcessLookupError.
+        if self._stale():
             return
         try:
-            os.killpg(os.getpgid(self.pid), signal.SIGKILL)
+            os.killpg(self.pgid, signal.SIGKILL)
         except OSError:
             pass
+
+    SIGNALS = {"INT": signal.SIGINT}    # what a client may send to a session's whole group
+
+    def signal(self, name):
+        sig = self.SIGNALS.get(name)
+        if sig is None:
+            raise ValueError("signal must be one of: " + ", ".join(self.SIGNALS))
+        try:
+            os.killpg(self.pgid, sig)
+        except OSError:
+            return False
+        return True
 
 
 def remembered():
@@ -590,6 +613,17 @@ class Handler(BaseHTTPRequestHandler):
             except (KeyError, ValueError, TypeError):
                 return self._send({"error": "want {cols, rows}"}, code=400)
             return self._send(s.info())
+
+        m = re.fullmatch(r"/sessions/([^/]+)/signal", self.path)
+        if m:
+            s = self.sessions.get(m.group(1))
+            if not s:
+                return self._send({"error": "no such session"}, code=404)
+            try:
+                sent = s.signal(str(body.get("sig", "")).upper())
+            except ValueError as e:
+                return self._send({"error": str(e)}, code=400)
+            return self._send({"sent": sent})
 
         self._send({"error": "not found"}, code=404)
 

@@ -452,6 +452,7 @@ def sample():
 LINKS_FILE = os.path.join(os.environ.get("XDG_STATE_HOME") or os.path.expanduser("~/.local/state"),
                           STATE_NAME, "links.json")
 _links_lock = threading.Lock()
+_tool_start_lock = threading.Lock()   # one press at a time decides whether a tool's card already has a run
 
 
 def _load_links():
@@ -1519,6 +1520,20 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         if not self._guard():
             return
+        m = re.fullmatch(r"/api/terminals/(\d{1,9})/signal", self.path)
+        if m:
+            # Stop for a terminal the page has no open socket to: the same signal Ctrl-C sends
+            if not PTY_ON:
+                return self._send(json.dumps({"error": "terminals are off"}), code=403)
+            try:
+                n = int(self.headers.get("Content-Length", 0))
+                body = json.loads(self.rfile.read(min(n, 4096)) or b"{}")
+            except (ValueError, json.JSONDecodeError):
+                return self._send(json.dumps({"error": "bad request"}), code=400)
+            sent = pty("/sessions/%s/signal" % m.group(1), "POST", body if isinstance(body, dict) else {}, timeout=5)
+            if sent is None:
+                return self._send(json.dumps({"error": _pty_error}), code=502)
+            return self._send(json.dumps(sent), code=200 if "sent" in sent else 400)
         if self.path.startswith("/api/terminals"):
             if not PTY_ON:
                 return self._send(json.dumps({"error": "terminals are off"}), code=403)
@@ -1527,6 +1542,10 @@ class Handler(BaseHTTPRequestHandler):
                 body = json.loads(self.rfile.read(n) or b"{}")
             except (ValueError, json.JSONDecodeError):
                 return self._send(json.dumps({"error": "bad request"}), code=400)
+            # a tool button names its card: one live run per card, however many pages press it
+            card = body.pop("card", None)
+            if isinstance(card, str) and card:
+                return self._start_tool(card, body)
             # starting a shell is slower than asking what exists, so give it room
             made = pty("/sessions", "POST", body, timeout=5)
             if made is None:
@@ -1639,6 +1658,32 @@ class Handler(BaseHTTPRequestHandler):
             ok = change_term(sid, body)
             return self._send(json.dumps({"ok": ok}), code=200 if ok else 404)
         self._card(body)
+
+    def _start_tool(self, card, body):
+        """Start a tool's terminal, unless its card already has one running.
+
+        The check, the start and the note on the card are one step under a
+        lock, so two presses (two tabs, two clicks) cannot both get through.
+        A restart closes the old terminal first, so by then it is not listed."""
+        with _tool_start_lock:
+            with _links_lock:
+                link = next((l for l in _links if l["id"] == card and l.get("tool")), None)
+                run = link.get("run") if link else None
+            if run:
+                listed = pty("/sessions") or {}
+                old = next((s for s in listed.get("sessions", []) if s.get("id") == run and s.get("alive") and not s.get("tool_done")), None)
+                if old:
+                    old["reused"] = True
+                    return self._send(json.dumps(old), code=200)
+            made = pty("/sessions", "POST", body, timeout=5)
+            if made is None:
+                return self._send(json.dumps({"error": _pty_error}), code=502)
+            if "id" in made and link:
+                with _links_lock:
+                    if link in _links:
+                        link["run"] = made["id"]
+                        _save_links()
+            return self._send(json.dumps(made), code=201 if "id" in made else 400)
 
     def do_DELETE(self):
         if not self._guard():
