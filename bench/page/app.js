@@ -972,9 +972,11 @@ async function runTool(l, w, restart) {
   }
   const wasArmed = !!(armed && armed.id === w.id);
   if (wasArmed) disarm();
-  toolBusy.add(w.id);
+  toolBusy.add(w.id);                 // held to the end: a press in any gap below must not start a second run
+  try { await runToolNow(l, w, restart, live, wasArmed); } finally { toolBusy.delete(w.id); }
+}
+async function runToolNow(l, w, restart, live, wasArmed) {
   const res = await fetch('/api/tools?dir=' + encodeURIComponent(l.dir)).then(r => r.json()).catch(() => null);
-  toolBusy.delete(w.id);
   const t = res && res.tools && res.tools.find(t => t.name === l.tool);
   if (!t) return void toast(`No tool ${esc(l.tool)} in ${esc(shortPath(l.dir))} any more`, 4000);
   if (t.confirm && !wasArmed) {
@@ -985,24 +987,28 @@ async function runTool(l, w, restart) {
     return;
   }
   disarm();
-  toolBusy.add(w.id);                 // closing the old terminal takes a moment: a double press must not start two
-  try {
-    if (live) {
-      // Ctrl-C first, as the user would, then close the tile the way its own
-      // close button does; the DELETE kills whatever is left
-      stopTool(l);
-      await new Promise(r => setTimeout(r, 150));
-      await closeTerm(l.run);
-    }
-    const [x, y] = seatOf(w);
-    const id = await newTerm({ argv: t.argv, cwd: l.dir, corner: [x + w.w + GRID, y] });
-    if (id) { l.run = id; sendCard(l, { run: id }); render(); }
-  } finally { toolBusy.delete(w.id); }
+  if (live) {
+    // Ctrl-C first, as the user would, then close the tile the way its own
+    // close button does; the DELETE kills whatever is left
+    await stopTool(l);
+    await new Promise(r => setTimeout(r, 150));
+    await closeTerm(l.run);
+  }
+  const [x, y] = seatOf(w);
+  const id = await newTerm({ argv: t.argv, cwd: l.dir, corner: [x + w.w + GRID, y], card: l.id });
+  if (id) { l.run = id; sendCard(l, { run: id }); render(); }
 }
-// Ctrl-C to the tool's terminal, as the user would type it
-function stopTool(l) {
-  const t = l.run && terms.get(l.run);
-  if (t && t.ws && t.ws.readyState === 1) t.ws.send(utf8.encode('\x03'));
+// Ctrl-C to the tool's terminal, as the user would type it; with no open socket
+// (after a reload, folded, reconnecting) the server sends the same SIGINT to its group
+async function stopTool(l) {
+  if (!l.run) return;
+  const t = terms.get(l.run);
+  if (t && t.ws && t.ws.readyState === 1) { t.ws.send(utf8.encode('\x03')); return true; }
+  const ok = await fetch('/api/terminals/' + encodeURIComponent(l.run) + '/signal',
+                         { method: 'POST', body: JSON.stringify({ sig: 'INT' }) })
+    .then(r => r.ok).catch(() => false);
+  if (!ok) toast('Couldn\'t stop ' + esc(l.tool || 'the tool'), 4000);
+  return ok;
 }
 // the card shows its terminal inside it (open) or only the run's state
 function setOpen(w, on) {
@@ -2997,7 +3003,7 @@ const inGroup = (g, [x, y]) => x >= g.x && x <= g.x + g.w && y >= g.y && y <= g.
 let doneSince = 0;
 addEventListener('keydown', () => doneSince++, true);
 addEventListener('pointerdown', () => doneSince++, true);
-async function newTerm({ claude, argv, group, cwd, corner } = {}) {
+async function newTerm({ claude, argv, group, cwd, corner, card } = {}) {
   const asked = doneSince;
   let at = corner || dropAt(0, 0);
   if (group && !inGroup(group, at)) at = [group.x + group.w / 2, group.y + group.h / 2];
@@ -3007,9 +3013,11 @@ async function newTerm({ claude, argv, group, cwd, corner } = {}) {
   if (cwd) body.cwd = cwd;
   if (claude) body.argv = ['claude'];
   if (argv) body.argv = argv;
+  if (card) body.card = card;       // a tool button: the server allows one live run per card
   const made = await fetch('/api/terminals', { method: 'POST', body: JSON.stringify(body) })
     .then(r => r.json()).catch(() => null);
   if (!made || !made.id) return void toast('Could not start the terminal: ' + esc((made && made.error) || 'no answer from the server'), 4000);
+  if (made.reused) return made.id;    // the card's run was still going: nothing new to place
   // the new one is picked, brought to the front and typed into at once, as a
   // new terminal window is; one a tool started is only picked: it runs its own
   // command, to be watched rather than typed into

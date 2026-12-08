@@ -252,6 +252,43 @@ def run():
     check("attaching to nothing → 404", code == 404, str(code))
 
 
+    print("11. closing and stopping take the whole group")
+    def group_gone(pgid, secs):
+        end = time.time() + secs
+        while time.time() < end:
+            if subprocess.run(["pgrep", "-g", str(pgid)], capture_output=True).returncode != 0:
+                return True
+            time.sleep(0.1)
+        return False
+    # everything in this group ignores SIGHUP: only the SIGKILL sweep ends it
+    code, s = api("POST", "/sessions", {"argv": ["bash", "-c", "trap '' HUP; sleep 300 & wait"], "cwd": "/tmp"})
+    time.sleep(0.5)
+    t0 = time.time()
+    api("DELETE", "/sessions/" + s["id"])
+    check("a child that ignores SIGHUP is gone within 4 s of DELETE", group_gone(s["pid"], 4.5 - (time.time() - t0)),
+          "group %s still has members" % s["pid"])
+    # the shell exits at once and leaves an orphan that ignores SIGHUP: the group survives its leader
+    code, s = api("POST", "/sessions", {"argv": ["bash", "-c", "(trap '' HUP; exec sleep 300) & sleep 0.3; exit 0"], "cwd": "/tmp"})
+    time.sleep(1.0)
+    check("the leader is gone but its orphan is not", subprocess.run(["pgrep", "-g", str(s["pid"])],
+          capture_output=True).returncode == 0)
+    api("DELETE", "/sessions/" + s["id"])
+    check("DELETE still sweeps the orphan", group_gone(s["pid"], 4.5))
+    # the signal endpoint: Ctrl-C without a socket
+    code, s = api("POST", "/sessions", {"argv": ["bash", "-c", "trap : INT; sleep 300; echo STOPPED-$?; sleep 300"], "cwd": "/tmp"})
+    time.sleep(0.5)
+    code, r = api("POST", "/sessions/%s/signal" % s["id"], {"sig": "INT"})
+    check("POST signal INT → sent", code == 200 and r.get("sent") is True, str((code, r)))
+    w = WS("/attach/" + s["id"])
+    said = w.drain(2.0, want=b"STOPPED-130")
+    w.close()
+    check("it interrupted the running command and the shell went on", b"STOPPED-130" in said, repr(said[-90:]))
+    code, r = api("POST", "/sessions/%s/signal" % s["id"], {"sig": "KILL"})
+    check("other signals are refused → 400", code == 400, str((code, r)))
+    code, r = api("POST", "/sessions/999999/signal", {"sig": "INT"})
+    check("signal to nothing → 404", code == 404, str(code))
+    api("DELETE", "/sessions/" + s["id"])
+
 
 def free_port():
     s = socket.socket()
