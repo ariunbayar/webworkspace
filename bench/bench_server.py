@@ -967,6 +967,28 @@ def open_local(link_id):
     return False, "neither open-here nor xdg-open is installed"
 
 
+def term_of_pid(pid):
+    """The id of the live page terminal that process pid runs in: the nearest of
+    it and its ancestors that is a session's own process. None if pid is no
+    int, is under no session, or there is no pty_server to ask. A sender's
+    BENCH_TERM can be stale; where its process sits cannot."""
+    if not PTY_ON or type(pid) is not int or pid <= 1:
+        return None
+    shells = {t.get("pid"): t.get("id") for t in (pty("/sessions") or {}).get("sessions", []) if t.get("alive")}
+    for _ in range(64):
+        if not shells or pid <= 1:
+            break
+        if pid in shells:
+            return shells[pid]
+        try:
+            with open("/proc/%d/stat" % pid) as f:
+                st = f.read()
+            pid = int(st[st.rfind(")") + 2:].split()[1])
+        except (OSError, ValueError, IndexError, OverflowError):
+            break
+    return None
+
+
 def send_link(url=None, title=None, path=None, image=None, keep=None, tool=None, folder=None, origin="api",
               term=None, cwd=None, note=False, diff=None, text=None):
     """A card for the board: a web page (url), a markdown file (path), a
@@ -979,7 +1001,8 @@ def send_link(url=None, title=None, path=None, image=None, keep=None, tool=None,
     it was, file or no file, with its place. origin is "page" when a page
     added it by hand; anything else is "api": sent from outside, to the Inbox.
     term (a BENCH_TERM id) and cwd (a folder) say where it came from, so a
-    page can put it beside that terminal, or in the group of that folder."""
+    page can put it beside that terminal, or in the group of that folder.
+    A POST that also sends pid (the sender's) has term found from it: term_of_pid."""
     title = (title or "").strip()
     if keep:
         kind = next((k for k in ("image", "path", "url") if isinstance(keep.get(k), str) and keep[k]), None)
@@ -1606,7 +1629,7 @@ class Handler(BaseHTTPRequestHandler):
             link, err = send_link(body.get("url"), body.get("title"), body.get("path"),
                                   body.get("image"), body.get("keep"), body.get("tool"), body.get("dir"),
                                   "page" if body.get("from") == "page" or body.get("keep") else "api",
-                                  body.get("term"), body.get("cwd"), body.get("note") is True, body.get("diff"), body.get("text"))
+                                  term_of_pid(body.get("pid")) or body.get("term"), body.get("cwd"), body.get("note") is True, body.get("diff"), body.get("text"))
             if not link:
                 return self._send(json.dumps({"error": err}), code=400)
             return self._send(json.dumps(link), code=200 if link.get("repeat") else 201)

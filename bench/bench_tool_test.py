@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""A tool's card gets one live run, however many presses ask at once.
+"""A tool's card gets one live run, however many presses ask at once; a sent
+card's terminal is found from the sender's pid.
 
 Starts a bench_server and a pty_server of its own on free ports, with a state
 folder of its own, and takes them down again. Stdlib only.
@@ -142,6 +143,37 @@ def main():
         check("INT is sent", code == 200 and r.get("sent") is True, str((code, r)))
         code, r = api(base, "POST", "/api/terminals/%s/signal" % a["id"], {"sig": "KILL"})
         check("KILL is refused", code == 400, str((code, r)))
+        api(base, "DELETE", "/api/terminals/" + a["id"])
+
+        print("5. a sent card's terminal comes from the sender's pid")
+
+        def sent(n, **more):
+            _, l = api(base, "POST", "/api/links",
+                       dict({"url": "http://example.invalid/%d" % n, "title": "c%d" % n, "term": "999"}, **more))
+            return l.get("term")
+
+        # the sender is a python under a bash under the session's own bash: it posts its own pid
+        post = ("import json,os,urllib.request; urllib.request.urlopen('%s/api/links', json.dumps("
+                "{'url': 'http://example.invalid/in', 'title': 'in', 'term': '999', 'pid': os.getpid()}"
+                ").encode())") % base
+        _, a = api(base, "POST", "/api/terminals",
+                   {"argv": ["bash", "-c", 'bash -c \'"$0" -c "$1"; true\' "$0" "$1"; sleep 300', sys.executable, post],
+                    "cwd": proj})
+        got = None
+        for _ in range(50):
+            _, lst = api(base, "GET", "/api/windows")
+            got = next((l for l in lst["links"] if l["title"] == "in"), None)
+            if got:
+                break
+            time.sleep(0.1)
+        check("a process inside the terminal: its terminal wins", got and got.get("term") == a["id"], str((a, got)))
+        _, s = api(base, "GET", "/api/windows")
+        shell = next(w["pid"] for w in s["windows"] if w["id"] == "web:" + a["id"])
+        check("the terminal's own pid too", sent(1, pid=shell) == a["id"])
+        check("a pid that is no process keeps term", sent(2, pid=2 ** 30) == "999")
+        check("a pid under no terminal keeps term", sent(3, pid=os.getpid()) == "999")
+        check("a pid that is no int keeps term", sent(4, pid=str(shell)) == "999" and sent(5, pid=True) == "999")
+        check("no pid keeps term", sent(6) == "999")
         api(base, "DELETE", "/api/terminals/" + a["id"])
     finally:
         for p in procs:
