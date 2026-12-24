@@ -149,10 +149,18 @@ Each entry:
 
 ### Sending a card
 - Q: How does Claude send a card?
-- A: `curl -s localhost:8766/api/links -d "{\"url\":\"...\",\"title\":\"...\",\"term\":\"$BENCH_TERM\",\"cwd\":\"$PWD\"}"`.
+- A: `curl -s localhost:8766/api/links -d "{\"url\":\"...\",\"title\":\"...\",\"term\":\"$BENCH_TERM\",\"pid\":$$,\"cwd\":\"$PWD\"}"`.
   Cards the page adds itself send `from: 'page'`.
 - Why: so the card lands by its terminal (#6), and the page's own cards don't go to the Inbox.
 - Status: standing rule
+
+### A card's terminal is found from the sender's process
+- Q: Which terminal does a sent card belong to, when the sender's BENCH_TERM may be wrong?
+- A: When the sender sends its process id (`pid`), the terminal that process
+  runs in wins. `term` is the fallback: no pid, a bad one, or a process that is
+  under no live terminal. Added 2026-12-24.
+- Why: a sender's BENCH_TERM was seen wrong (cards from terminal 455 said 294).
+- Status: built
 
 ## Palette and help
 
