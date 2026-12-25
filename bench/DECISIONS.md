@@ -606,3 +606,9 @@ Each entry:
 - **A:** Link cards accept file:// links; clicking one asks the bench server to run open-here on it (POST /api/open with the card's id), because Chrome blocks web pages from opening local files. Web links still open in the page. Added 2026-11-30.
 - **Why:** A Claude agent could open a local report but the bench couldn't.
 - **Status:** built
+
+### Copy and paste in terminals
+- **Q:** Can a terminal's selection be copied with Ctrl+Shift+C, as in GNOME Terminal?
+- **A:** Yes, in terminals only (not cards, documents or notes), a tool's terminal inside its card included: Ctrl+Shift+C copies the whole selection, rows scrolled out of view too; Ctrl+Shift+V pastes (bracketed where the program asks); finishing a selection copies it without a toast. Mouse behaviour is unchanged: where a program takes the mouse, as Claude Code does, Shift+drag selects. Added 2026-12-25.
+- **Why:** The user copies with Ctrl+Shift+C in their desktop terminal and wants it to work even when part of the selection is not visible.
+- **Status:** built
