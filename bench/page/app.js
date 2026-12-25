@@ -2513,6 +2513,16 @@ function mount(w) {
     else (t.early || (t.early = [])).push(d);
   };
   term.onData(t.send);
+  // copy on select: xterm.js reports a selection once the mouse lets go. It is
+  // said nothing about, and a refusal (the page not focused) is left quiet
+  let picking = 0;
+  term.onSelectionChange(() => {
+    clearTimeout(picking);
+    picking = setTimeout(() => {
+      const s = !t.dead && term.getSelection();
+      if (s && navigator.clipboard) navigator.clipboard.writeText(s).catch(() => {});
+    }, 150);
+  });
   // xterm.js sends a bare CR for Shift+Enter, same as Enter. Send ESC CR
   // instead, which is what Claude Code and readline take as "newline, don't
   // submit". keypress has to be swallowed too, or the CR goes out as well.
@@ -2541,6 +2551,13 @@ function mount(w) {
       e.preventDefault();
       return false;
     }
+    // Ctrl+Shift+C and V copy and paste, as in a desktop terminal; nothing of
+    // either goes to the pty, and Chrome's own uses of them are stopped
+    if ((e.code === 'KeyC' || e.code === 'KeyV') && e.ctrlKey && e.shiftKey && !e.altKey && !e.metaKey) {
+      if (e.type === 'keydown') e.code === 'KeyC' ? copySelection(term) : pasteClipboard(t);
+      e.preventDefault();
+      return false;
+    }
     // Super+Enter is the page's: it tiles this terminal, see tileKey
     if (tileKey(e)) return false;
     if (e.key !== 'Enter' || !e.shiftKey || e.ctrlKey || e.altKey || e.metaKey) return true;
@@ -2549,6 +2566,24 @@ function mount(w) {
     return false;
   });
   return t;
+}
+
+// The whole selection, rows scrolled out of view included.
+async function copySelection(term) {
+  const s = term.getSelection();
+  if (!s) return toast('Nothing selected', 1200);
+  const lines = s.replace(/\r?\n$/, '').split('\n').length, n = lines > 1 ? lines : [...s].length;
+  try {
+    await navigator.clipboard.writeText(s);
+    toast(`Copied ${n} ${lines > 1 ? 'line' : 'char'}${n === 1 ? '' : 's'}`);
+  } catch { toast('Could not copy: the browser refused the clipboard', 4000); }
+}
+// Through term.paste, so a program that asked for bracketed paste gets it.
+async function pasteClipboard(t) {
+  let s;
+  try { s = await navigator.clipboard.readText(); }
+  catch { return toast('Could not paste: allow clipboard access for this page', 4000); }
+  if (s && !t.dead) t.term.paste(s);
 }
 
 // A new face keeps the count of characters and the tile grows or shrinks
