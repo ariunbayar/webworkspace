@@ -366,7 +366,7 @@ const ACTIONS = [
   ['Markdown file', 'o', () => askDoc()],
   ['Copy ref for Claude', 'y', () => copyRef()],
   ['Group', 'g', () => newGroup()],
-  ['Overview / 100%', 'Ctrl Ctrl', () => flipZoom()],
+  ['Overview / whole tile', 'Ctrl Ctrl', () => flipZoom()],
   ['Loupe', 'z', () => setLens(!lensOn)],
   ['Map of the surface', 'm', () => setMap(!mapPinned)],
   ['Top bar', 'b', () => setBare(!bare)],
@@ -492,20 +492,50 @@ palbox.addEventListener('keydown', e => {
   if (step) { e.preventDefault(); if (n) palPick((palAt + step + n) % n); }
   else if (e.key === 'Enter') { e.preventDefault(); if (palRows[palAt]) runPal(palRows[palAt]); }
 });
-// Ctrl tapped twice, on its own: between the overview and 1:1, the one zoom
-// where a terminal is not scaled at all, so its text lands on whole pixels.
-// Held about the picked tile, or the middle with none picked. Ctrl alone sends
-// nothing to a terminal, so it works in every mode, typing included.
+// Ctrl tapped twice, on its own: between the overview and the picked tile
+// shown whole in the middle. A small tile stops at 100%, the one zoom where a
+// terminal is not scaled at all, so its text lands on whole pixels; a big one
+// goes below it. With none picked it is the overview and 100%, about the middle.
+// Ctrl alone sends nothing to a terminal, so it works in every mode, typing
+// included.
 const OVERVIEW = 0.3;
 function flipZoom() {
-  const el = sel && tileEls.get(sel), to = Math.abs(zoom - 1) < 0.05 ? OVERVIEW : 1;
-  if (!el) setZoom(to);
-  else {
+  const w = selected(), el = w && elOf(w);
+  // a terminal folded away in its card is out of sight: nothing to fit
+  const whole = w && el && !el.classList.contains('folded');
+  let fit = 1;
+  if (whole) {
+    // part of a tile stays at screen size whatever the zoom: a terminal's
+    // caption, and everything around the terminal in an expanded tool card
+    const pan = $('#pan');
+    let fw = 0, fh = w.term || w.husk ? el.querySelector('.cap').offsetHeight : 0, sw = w.w, sh = w.h - fh;
+    if (w.fitted) {                  // w.w and w.h carry those parts at this zoom (fitToolCard)
+      const t = terms.get(w.link.run);
+      fw = 2 * TPAD + 2;
+      fh = toolTop(w) + TPAD + 1 + (t && t.capH || CAP_H);
+      sw = w.w - fw / zoom;
+      sh = w.h - fh / zoom;
+    }
+    fit = clamp(Math.min(1, (pan.clientWidth - 48 - fw) / sw, (pan.clientHeight - 48 - fh) / sh));
+  }
+  // from the overview it is always in, or a fit near 30% would never be left
+  const near = z => Math.abs(zoom - z) < 0.05;
+  const out = !near(OVERVIEW) && (near(1) || near(fit));
+  const to = out ? OVERVIEW : fit;
+  if (whole && !out) {
+    // not zoomAbout: it would snap a fit just under 100% up, and cut the tile off
+    clearTimeout(snapRest);
+    zoom = to;
+    store.set('zoom', zoom);
+    render();                        // placed at the new zoom, then measured
+    const p = $('#pan').getBoundingClientRect(), r = el.getBoundingClientRect();
+    shift(p.left + p.width / 2 - r.left - r.width / 2, p.top + p.height / 2 - r.top - r.height / 2);
+  } else if (el) {
     const r = el.getBoundingClientRect();
     zoomAbout(to, r.left + r.width / 2, r.top + r.height / 2);
-  }
+  } else setZoom(to);
   if (to === 1) wholePixels();
-  toast(to === 1 ? '100%' : 'overview ' + Math.round(to * 100) + '%', 900);
+  toast((out ? 'overview ' : '') + Math.round(to * 100) + '%', 900);
 }
 // a tap is Ctrl down and up with no other key, click or wheel in between;
 // two within 350 ms is the double

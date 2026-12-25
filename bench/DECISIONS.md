@@ -328,9 +328,9 @@ Each entry:
 - Why: the X kept closing things during pans and zooms (2026-10-29/30). A menu can't be closed through by a stray press, and it gives the caption one place for options.
 - Status: done (PR)
 
-### Double Ctrl flips overview ⇄ 100%; the 1 key is gone
+### Double Ctrl flips overview ⇄ the picked tile; the 1 key is gone
 - Q: The 1 key only works in NORMAL and its way back is fragile. Something better?
-- A: Tap Ctrl twice (no other key, click or wheel between, within 350 ms) in any mode, typing in a terminal included: at 100% it goes to the 30% overview, anywhere else to 100%, about the picked tile. 1 and its saved way back are removed; the palette row is "Overview / 100%".
+- A: Tap Ctrl twice (no other key, click or wheel between, within 350 ms) in any mode, typing in a terminal included: at 100%, or at the picked tile's fitted zoom, it goes to the 30% overview about that tile; anywhere else, and always from the overview, it shows the picked tile whole, centred. Big tiles go below 100%; small ones stop at 100% to keep text sharp (the user asked for this on 2026-12-25; before, it zoomed to 100% about the tile). Nothing picked: 100% ⇄ overview about the middle. 1 and its saved way back are removed; the palette row is "Overview / whole tile".
 - Why: resting zooms cluster at 25-35% (28%) and 100%; after 1, the view was zoomed by hand again within 2 min 119 of 173 times (2026-10-30 log review). Ctrl alone sends nothing to a terminal, so it is free in every mode.
 - Status: done (PR)
 
